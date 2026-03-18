@@ -262,3 +262,73 @@ The container runs as a non-root user and has a built-in `/health` check configu
 - **Preprocessor saved separately from model** — ensures training and prediction transformations are always identical. If you retrain, both artifacts are regenerated together.
 - **Lazy artifact loading** — model and preprocessor are loaded on the first prediction request, not at startup. The API starts cleanly and returns a `503` with a clear message if training hasn't been run yet.
 - **`zip_population` is optional** — if not provided in a prediction request, the value is `null` and the median imputer fills it automatically.
+
+----
+
+Here's the full deployment plan:
+
+Step 1 — Launch an EC2 Instance
+Go to AWS Console → EC2 → Launch Instance
+Choose:
+AMI: Amazon Linux 2023
+Instance type: t2.micro (free tier)
+Key pair: Create a new one, download the .pem file — keep it safe
+Under Network settings → Security Group, add these inbound rules:
+Type	Port	Source
+SSH	22	My IP
+Custom TCP	8000	0.0.0.0/0
+Click Launch Instance
+Step 2 — Connect to EC2
+
+# Fix key permissions (Mac/Linux)
+chmod 400 your-key.pem
+
+# SSH in (get your Public IP from EC2 console)
+ssh -i your-key.pem ec2-user@<your-ec2-public-ip>
+Step 3 — Install Docker on EC2
+
+sudo yum update -y
+sudo yum install docker -y
+sudo service docker start
+sudo usermod -aG docker ec2-user
+
+# Reconnect so the group change takes effect
+exit
+ssh -i your-key.pem ec2-user@<your-ec2-public-ip>
+Step 4 — Upload Your Trained Artifacts
+Your model .pkl files are not on GitHub (intentionally). Upload them from your local machine:
+
+
+# Run this on YOUR LOCAL machine (not EC2)
+scp -i your-key.pem artifacts/model.pkl artifacts/preprocessor.pkl \
+  ec2-user@<your-ec2-public-ip>:~/artifacts/
+If you haven't trained yet, run python3 -m src.pipeline.train_pipeline locally first, then upload.
+
+Step 5 — Clone Repo & Run on EC2
+
+# On EC2
+git clone https://github.com/ebanarp/Tele_Churn_Prediction_ML_Model.git
+cd Tele_Churn_Prediction_ML_Model
+
+# Move uploaded artifacts into place
+mkdir -p artifacts
+mv ~/artifacts/*.pkl artifacts/
+
+# Build Docker image
+docker build -t churn-api .
+
+# Run container
+docker run -d -p 8000:8000 -v $(pwd)/artifacts:/app/artifacts churn-api
+Step 6 — Access Your API Publicly
+
+http://<your-ec2-public-ip>:8000
+http://<your-ec2-public-ip>:8000/docs    ← Interactive API docs
+http://<your-ec2-public-ip>:8000/health  ← Health check
+Verify it's running
+
+# Check container is up
+docker ps
+
+# Check logs if something's wrong
+docker logs <container-id>
+One thing to keep in mind: EC2 public IPs reset when you stop and start the instance. If you want a permanent URL, you can assign an Elastic IP from the EC2 console (free while the instance is running).
